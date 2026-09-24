@@ -1,0 +1,22 @@
+# Local build products and developer state
+.build/
+dist/
+.swiftpm/
+*.xcuserstate
+.DS_Store
+
+# User recordings and generated conversions
+converted/
+research/
+*.webm
+*.mp4
+*.m4v
+*.mov
+*.mkv
+*.avi
+*.partial.*
+
+# Logs and temporary files
+*.log
+*.tmp
+*.swp
