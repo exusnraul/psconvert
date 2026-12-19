@@ -1,60 +1,48 @@
-# PS Convert — implementation and follow-up plan
+# PS Convert — findings and plan
 
-## Objective
+## Version 2 (December 2026)
 
-A lightweight native Mac app that prepares long PS5 recordings for DaVinci Resolve, prioritizing original quality and minimum waiting time.
+### Why converted videos looked worse
 
-## Findings on this Mac
+Investigation on the M1 MacBook Air (FFmpeg 8.1.1, macOS 26):
 
-- Apple M1 MacBook Air, 8 GB RAM.
-- FFmpeg 8.1.1 and ffprobe already installed through Homebrew.
-- Swift 6.3.3 command-line tools available.
-- Installed DaVinci Resolve reports version 21.1.0.
-- Desktop Cyberpunk sample: 4.98 GB, 38 minutes 23 seconds; VP9 video, Opus stereo audio at 48 kHz, SDR BT.709. Coded frame is 1920×1088 with 8 bottom rows cropped for 1920×1080 display, around 60 fps.
-- A 30-second stream-copy MP4 was created successfully. The color tags and cropping metadata survived. See research/ps5-verification.json for packet and timestamp comparisons.
-- The user imported the 30-second MP4 into Resolve 21.1 and exported from it successfully.
-- The first app version is implemented in `Sources/`, with a built app in `dist/`.
+- Version 1 only stream-copied (`-c copy`), and outputs were packet-identical to the source. The converter was not losing quality.
+- The PS5 1080p60 capture is VP9 at about 9.3 Mbps on average (4–20 Mbps by scene). That is the quality ceiling.
+- The PS5 codes 1920×1088 with 8 rows of padding, cropped by metadata (`clap` in the MP4). If an editor ignores that crop, it scales 1088 → 1080 and softens the whole frame. Re-encoding modes now crop for real.
+- Opus audio at about 90 kbps is the audio ceiling. It can only be preserved (copy or 24-bit PCM), not improved.
 
-## Proposed implementation
+### Encoder measurements (busy 1080p60 PS5 footage, frame-aligned luma PSNR vs. source)
 
-SwiftUI interface and Swift process management, using the existing FFmpeg/ffprobe executables for media processing. Python, Rust, or C++ wrappers would not materially accelerate stream-copy disk I/O. No web server or browser runtime required.
+| Setting | Speed | Bitrate | PSNR |
+|---|---|---|---|
+| hevc_videotoolbox q70 (10-bit) | 2.55× | 18 Mbps | 49.2 dB |
+| **hevc_videotoolbox q80 (10-bit)** — Edit-ready | 2.5× | 36 Mbps | 51.8 dB |
+| hevc_videotoolbox q90 | 2.4× | 136 Mbps | 56.4 dB |
+| h264_videotoolbox q80 | 2.6× | 21 Mbps | 48.5 dB |
+| prores_ks 422 LT | 0.5× | 189 Mbps | 49.0 dB |
+| **1440p lanczos + HEVC q75** | 1.4× | 36 Mbps | 50.8 dB |
+| **4K lanczos + HEVC q75** | 0.84× | 55 Mbps | 52.0 dB |
+| deband + cas 0.4 (1080p) | 1.0× | 99 Mbps | — (intentional change) |
 
-Default mode: Original quality MP4. Copy eligible video and audio streams without decoding or encoding. Preserve timing, color metadata, crop information, and all audio tracks. No scaling, frame-rate conversion, or HDR-to-SDR conversion. Explain unsupported input combinations instead of silently using a lossy mode.
+Notes:
+- VideoToolbox ignores `-b:v` as a target on this Mac (40M requested, 9 Mbps delivered). `-q:v` constant quality behaves well and adapts to content, so the app uses it.
+- `prores_videotoolbox` fails on a base M1 (no ProRes engine), so ProRes uses `prores_ks`.
+- FFmpeg's `psnr`/`ssim` filters mis-paired frames with these timestamps (a lossless encode scored 35 dB). Use frame-index alignment, e.g. decode both to raw and compare per frame.
 
-Optional follow-up modes, after the original-quality path is validated:
+### What version 2 added
 
-- Compatibility mode: hardware H.264 or HEVC using VideoToolbox; clearly labeled as lossy. Benchmark on this machine before estimating throughput.
-- Editing mode: ProRes MOV with PCM audio, for smoother timeline use where needed. This is a much larger, visually high-quality transcode, not mathematically lossless video. Do not assume base M1 has hardware ProRes encoding.
+Modes (Instant, Edit-ready, YouTube 1440p and 4K), cleanup filters, audio options and loudness normalization, trim, before/after preview, watch folder with auto-convert, per-file estimates and badges, notifications and Dock badge, app icon, Dock/"Open With" file opening, and validation of every output. See README.md.
 
-## First version
+## Possible next steps
 
-1. File selection and drag-and-drop, multiple-file queue, destination folder.
-2. Quick codec inspection and eligibility result before conversion.
-3. One active job by default to limit disk contention and memory use.
-4. Progress, elapsed time, measured throughput, and estimated remaining time.
-5. Cancellation, useful errors, output folder reveal, and conversion log.
-6. Free-space preflight, no source deletion, no overwriting existing files, unique temporary output and final rename after success.
-7. Prevent idle sleep during active conversion; release the assertion on success, failure, and cancellation.
-8. Quick output validation of streams, duration, dimensions, color/crop metadata. Full packet verification belongs in the development checks or an optional verify action because it requires another complete read.
-
-## Validation completed
-
-- 30-second real PS5 sample imported and exported in Resolve, as confirmed by the user.
-- Full 4.98 GB PS5 recording remuxed and passed the stream, dimension, crop, color, and duration output checks. The local run took about 6 seconds with the source apparently cached; this is not a general throughput promise.
-- Cancellation test stopped the full-recording conversion and removed the temporary output.
-- The app UI opened, selected a WebM and destination, converted it, and displayed the finished output.
-- Existing-output collisions produce a numbered filename. Invalid codecs and extra streams receive clear errors before conversion.
-
-## Follow-up work
-
-- Check a full output in Resolve near the beginning, middle, and end if needed for user confidence beyond the 30-second sample.
-- Test non-PS5 files with no audio or multiple audio streams as they become relevant.
-- Add optional hardware H.264/HEVC or ProRes modes if the original-quality MP4 is insufficient for a particular workflow.
-- Bundle FFmpeg only if the app needs to run on Macs without Homebrew. The current app uses the already installed FFmpeg on this Mac.
-
-Conversion throughput will depend primarily on source/destination drives for stream copy. A 15 GB file takes about 150 seconds at an effective 100 MB/s or 30 seconds at 500 MB/s; these are illustrative arithmetic estimates, not measured promises. Reading and writing the same drive can lower throughput. Fast remuxing does not guarantee smooth VP9 timeline playback; use Resolve proxies if that becomes a separate bottleneck.
+- **Machine-learning upscaling.** macOS 26's VideoToolbox frame processor (`VTFrameProcessor` super-resolution) could replace lanczos for the YouTube modes. It needs a Swift decode → process → encode pipeline (AVFoundation can't decode VP9 directly; decode with FFmpeg and pipe raw frames) and benchmarking on the M1's 8 GB of RAM.
+- **HDR → SDR tone mapping** for HDR captures headed to an SDR timeline. The Homebrew FFmpeg here lacks `zscale`/`libplacebo`, so this needs a different FFmpeg build or a Core Image path.
+- **Two-pass loudness normalization** for exact −14 LUFS. Single-pass measured −13.1 LUFS on a 10-second clip.
+- Bundle FFmpeg for Macs without Homebrew.
+- Check a full-length Edit-ready file in Resolve near the beginning, middle and end.
 
 ## References
 
 - https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_20_Supported_Codec_List.pdf
 - https://ffmpeg.org/ffmpeg.html#Streamcopy
+- https://support.google.com/youtube/answer/1722171 (recommended upload bitrates)

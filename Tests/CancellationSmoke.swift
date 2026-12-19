@@ -4,24 +4,21 @@ import Foundation
 struct CancellationSmoke {
     static func main() throws {
         guard CommandLine.arguments.count == 3 else {
-            throw ConverterError.message("Usage: CancellationSmoke source.webm output-folder")
+            throw ConverterError.message("Usage: CancellationSmoke source output-folder")
         }
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let folder = URL(fileURLWithPath: CommandLine.arguments[2])
         let info = try ConverterCore.inspect(source)
+        var settings = ConversionSettings()
+        settings.preset = .youtube4K
+        let plan = try Planner.make(info: info, settings: settings, trim: TrimRange())
         let destination = folder.appendingPathComponent("cancel-test-\(UUID().uuidString).mp4")
-        let session = RemuxSession()
-        let cancelled = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            Thread.sleep(forTimeInterval: 0.15)
-            session.cancel()
-            cancelled.signal()
-        }
+        let session = ConversionSession()
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.0) { session.cancel() }
         do {
-            try session.run(source: source, destination: destination, duration: info.duration) { _, _, _ in }
+            try session.run(plan: plan, destination: destination) { _ in }
             throw ConverterError.message("Cancellation did not stop conversion")
         } catch {
-            cancelled.wait()
             guard error.localizedDescription == "Cancelled" else { throw error }
             if let temp = session.tempURL, FileManager.default.fileExists(atPath: temp.path) {
                 throw ConverterError.message("Temporary output remained after cancellation")
